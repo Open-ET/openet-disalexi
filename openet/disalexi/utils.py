@@ -85,6 +85,21 @@ def boolean(x):
         raise ValueError('"{}" could not be interpreted as bool'.format(x))
 
 
+def date_0utc(date):
+    """Get the 0 UTC date for a date
+
+    Parameters
+    ----------
+    date : ee.Date
+
+    Returns
+    -------
+    ee.Date
+
+    """
+    return ee.Date.fromYMD(date.get('year'), date.get('month'), date.get('day'))
+
+
 def date_to_time_0utc(date):
     """Get the 0 UTC time_start for a date
 
@@ -97,8 +112,7 @@ def date_to_time_0utc(date):
     ee.Number
 
     """
-    return ee.Date.fromYMD(date.get('year'), date.get('month'), date.get('day')).millis()
-
+    return date_0utc(date).millis()
 
 def interpolate(coll, interp_dt, timestep=3, offset=0):
     """Temporally interpolate an image collection
