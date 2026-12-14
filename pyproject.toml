@@ -21,7 +21,7 @@ classifiers = [
 ]
 dependencies = [
     "earthengine-api>=1.7.4",
-    "openet-core>=0.7.0",
+    "openet-core>=0.10.1",
     "openet-landsat-lai>=0.3.0",
     # "openet-refet-gee>=0.2.0",
     "python-dateutil",

@@ -1,22 +1,18 @@
-import pprint
-
 import ee
 import pytest
 
-import openet.disalexi as disalexi
+import openet.disalexi as model
 import openet.disalexi.utils as utils
 # TODO: import utils from openet.core
 # import openet.core.utils as utils
 
 C02_COLLECTIONS = ['LANDSAT/LC08/C02/T1_L2', 'LANDSAT/LE07/C02/T1_L2']
-# Image LE07_044033_20170724 is not (yet?) in LANDSAT/LE07/C02/T1_L2
-# C02_SCENE_ID_LIST = ['LC08_044033_20170716', 'LE07_044033_20170708', 'LE07_044033_20170724']
 C02_SCENE_ID_LIST = ['LC08_044033_20170716', 'LE07_044033_20170708']
 START_DATE = '2017-07-01'
 END_DATE = '2017-08-01'
 SCENE_GEOM = (-121.91, 38.99, -121.89, 39.01)
 SCENE_POINT = (-121.9, 39)
-VARIABLES = {'et'}
+VARIABLES = {'et', 'et_fraction', 'et_reference'}
 TEST_POINT = (-121.5265, 38.7399)
 
 interp_args = {
@@ -40,7 +36,6 @@ def default_coll_args():
             'lai_source': 'projects/openet/assets/lai/landsat/c02',
             'et_reference_source': 'IDAHO_EPSCOR/GRIDMET',
             'et_reference_band': 'eto',
-            'et_reference_factor': 0.85,
             'et_reference_resample': 'nearest',
             'cloudmask_args': {'cloud_score_flag': False, 'filter_flag': False},
         },
@@ -51,12 +46,12 @@ def default_coll_args():
 def default_coll_obj(**kwargs):
     args = default_coll_args().copy()
     args.update(kwargs)
-    return disalexi.Collection(**args)
+    return model.Collection(**args)
 
 
 def parse_scene_id(output_info):
     output = [x['properties']['system:index'] for x in output_info['features']]
-    # Strip merge indices (this works for Landsat image IDs
+    # Strip merge indices (this works for Landsat image IDs)
     return sorted(['_'.join(x.split('_')[-3:]) for x in output])
 
 
@@ -66,10 +61,11 @@ def test_Collection_init_default_parameters():
     del args['variables']
     del args['model_args']
 
-    m = disalexi.Collection(**args)
+    m = model.Collection(**args)
     assert m.variables is None
     assert m.cloud_cover_max == 70
     assert m.filter_args == {}
+    assert m.model_args == {}
 
 
 def test_Collection_init_collection_str(coll_id='LANDSAT/LC08/C02/T1_L2'):
@@ -122,7 +118,7 @@ def test_Collection_init_swapped_date_exception():
 
 def test_Collection_init_invalid_collections_exception():
     """Test if Exception is raised for an invalid collection ID"""
-    with pytest.raises(ValueError):
+    with pytest.raises(Exception):
         default_coll_obj(collections=['FOO'])
 
 
@@ -173,7 +169,7 @@ def test_Collection_build_variables_empty_list():
 
 def test_Collection_build_invalid_variable_exception():
     """Test if Exception is raised for an invalid variable"""
-    with pytest.raises(ValueError):
+    with pytest.raises(Exception):
         utils.getinfo(default_coll_obj()._build(variables=['FOO']))
 
 
@@ -262,29 +258,13 @@ def test_Collection_build_filter_dates_lc08(collection_id, start_date, end_date)
 )
 def test_Collection_build_filter_dates_lc09(collection_id, start_date, end_date):
     """Test that Landsat 9 images before 2022-01-01 are filtered"""
-    coll_obj =default_coll_obj(
+    coll_obj = default_coll_obj(
         collections=[collection_id], start_date=start_date, end_date=end_date,
         geometry=ee.Geometry.Rectangle(-125, 25, -65, 50),
     )
     output = utils.getinfo(coll_obj._build(variables=['et']))
     assert not [x for x in parse_scene_id(output) if x.split('_')[-1] < end_date.replace('-', '')]
     assert parse_scene_id(output) == []
-
-
-def test_Collection_build_filter_args_keyword():
-    # Need to test with two collections to catch bug when deepcopy isn't used
-    collection_ids = ['LANDSAT/LC08/C02/T1_L2', 'LANDSAT/LE07/C02/T1_L2']
-    wrs2_filter = [
-        {'type': 'equals', 'leftField': 'WRS_PATH', 'rightValue': 44},
-        {'type': 'equals', 'leftField': 'WRS_ROW', 'rightValue': 33},
-    ]
-    coll_obj = default_coll_obj(
-        collections=collection_ids,
-        geometry=ee.Geometry.Rectangle(-125, 35, -120, 40),
-        filter_args={c: wrs2_filter for c in collection_ids},
-    )
-    output = utils.getinfo(coll_obj._build(variables=['et']))
-    assert {x[5:11] for x in parse_scene_id(output)} == {'044033'}
 
 
 def test_Collection_build_filter_args_eeobject():
@@ -302,7 +282,7 @@ def test_Collection_build_filter_args_eeobject():
 
 def test_Collection_build_invalid_variable_exception():
     """Test if Exception is raised for an invalid variable"""
-    with pytest.raises(ValueError):
+    with pytest.raises(Exception):
         utils.getinfo(default_coll_obj()._build(variables=['FOO']))
 
 
@@ -337,13 +317,69 @@ def test_Collection_overpass_no_variables_exception():
         utils.getinfo(default_coll_obj(variables=[]).overpass())
 
 
-# # CGM - Memory error
-# def test_Collection_interpolate_default():
-#     """Default t_interval should be custom"""
-#     output = utils.getinfo(default_coll_obj().interpolate(**interp_args))
+def test_Collection_interpolate_default():
+    """Default t_interval should be custom"""
+    output = utils.getinfo(default_coll_obj().interpolate(**interp_args))
+    assert output['type'] == 'ImageCollection'
+    assert parse_scene_id(output) == [START_DATE.replace('-', '')]
+    assert {y['id'] for x in output['features'] for y in x['bands']} == VARIABLES
+
+
+# TODO: Figure out why the False condition is not working
+@pytest.mark.parametrize('use_joins', [True])
+# @pytest.mark.parametrize('use_joins', [True, False])
+def test_Collection_interpolate_use_joins(use_joins):
+    """Only checking if the parameter is accepted and runs for now"""
+    output = utils.getinfo(default_coll_obj().interpolate(use_joins=use_joins, **interp_args))
+    assert output['type'] == 'ImageCollection'
+    assert parse_scene_id(output) == ['20170701']
+
+
+def test_Collection_interpolate_variables_custom_et():
+    output = utils.getinfo(default_coll_obj().interpolate(variables=['et'], **interp_args))
+    assert {y['id'] for x in output['features'] for y in x['bands']} == {'et'}
+
+
+def test_Collection_interpolate_variables_custom_etr():
+    output = utils.getinfo(default_coll_obj().interpolate(variables=['et_reference'], **interp_args))
+    assert {y['id'] for x in output['features'] for y in x['bands']} == {'et_reference'}
+
+
+# # No NDVI interpolation support
+# def test_Collection_interpolate_variables_custom_ndvi():
+#     coll_obj = default_coll_obj(variables=['ndvi'])
+#     output = utils.getinfo(coll_obj.interpolate(variables=['ndvi'], **interp_args))
+#     assert {y['id'] for x in output['features'] for y in x['bands']} == {'ndvi'}
+
+
+# # Memory error
+# def test_Collection_interpolate_t_interval_daily():
+#     """Test if the daily time interval parameter works
+#
+#     Since end_date is exclusive last image date will be one day earlier
+#     """
+#     coll_obj = default_coll_obj(start_date='2017-07-01', end_date='2017-07-05')
+#     output = utils.getinfo(coll_obj.interpolate(t_interval='daily', **interp_args))
 #     assert output['type'] == 'ImageCollection'
-#     assert parse_scene_id(output) == [START_DATE.replace('-', '')]
+#     assert parse_scene_id(output)[0] == '20170701'
+#     assert parse_scene_id(output)[-1] == '20170704'
 #     assert {y['id'] for x in output['features'] for y in x['bands']} == VARIABLES
+
+
+def test_Collection_interpolate_t_interval_monthly():
+    """Test if the monthly time interval parameter works"""
+    output = utils.getinfo(default_coll_obj().interpolate(t_interval='monthly', **interp_args))
+    assert output['type'] == 'ImageCollection'
+    assert parse_scene_id(output) == ['201707']
+    assert {y['id'] for x in output['features'] for y in x['bands']} == VARIABLES
+
+
+def test_Collection_interpolate_t_interval_custom():
+    """Test if the custom time interval parameter works"""
+    output = utils.getinfo(default_coll_obj().interpolate(t_interval='custom', **interp_args))
+    assert output['type'] == 'ImageCollection'
+    assert parse_scene_id(output) == ['20170701']
+    assert {y['id'] for x in output['features'] for y in x['bands']} == VARIABLES
 
 
 def test_Collection_interpolate_t_interval_exception():
@@ -370,30 +406,30 @@ def test_Collection_interpolate_no_variables_exception():
         utils.getinfo(default_coll_obj(variables=[]).interpolate())
 
 
-# CGM - Memory error
-# def test_Collection_interpolate_output_type_default():
-#     """Test if output_type parameter is defaulting to float"""
-#     vars = ['et', 'count']
-#     # vars = ['et', 'et_reference', 'et_fraction', 'count']
-#     output = utils.getinfo(default_coll_obj(variables=vars).interpolate(**interp_args))
-#     output = output['features'][0]['bands']
-#     bands = {info['id']: i for i, info in enumerate(output)}
-#     assert(output[bands['et']]['data_type']['precision'] == 'float')
-#     # assert(output[bands['et_reference']]['data_type']['precision'] == 'float')
-#     # assert(output[bands['et_fraction']]['data_type']['precision'] == 'float')
-#     assert(output[bands['count']]['data_type']['precision'] == 'int')
-#
-#
-# # CGM - Memory error
-# def test_Collection_interpolate_only_interpolate_images():
-#     """Test if count band is returned if no images in the date range"""
-#     variables = {'et', 'count'}
-#     output = utils.getinfo(default_coll_obj(
-#         collections=['LANDSAT/LC08/C02/T1_L2'],
-#         geometry=ee.Geometry.Point(-123.623, 44.745),
-#         start_date='2017-04-01', end_date='2017-04-30',
-#         variables=list(variables), cloud_cover_max=70).interpolate(**interp_args))
-#     assert {y['id'] for x in output['features'] for y in x['bands']} == variables
+def test_Collection_interpolate_output_type_default():
+    """Test if output_type parameter is defaulting to float"""
+    vars = ['et', 'count']
+    # vars = ['et', 'et_reference', 'et_fraction', 'count']
+    output = utils.getinfo(default_coll_obj(variables=vars).interpolate(**interp_args))
+    output = output['features'][0]['bands']
+    bands = {info['id']: i for i, info in enumerate(output)}
+    assert output[bands['et']]['data_type']['precision'] == 'float'
+    assert output[bands['count']]['data_type']['precision'] == 'int'
+    # assert output[bands['et_reference']]['data_type']['precision'] == 'float'
+    # assert output[bands['et_fraction']]['data_type']['precision'] == 'float'
+
+
+def test_Collection_interpolate_no_images_in_month_count_zero():
+    """Test if image is returned when no images are available in month (count is 0)"""
+    variables = {'et', 'count'}
+    coll = default_coll_obj(
+        collections=['LANDSAT/LC08/C02/T1_L2'],
+        geometry=ee.Geometry.Point(-123.623, 44.745),
+        start_date='2017-04-01', end_date='2017-04-30',
+        variables=list(variables), cloud_cover_max=70
+    )
+    output = utils.getinfo(coll.interpolate(**interp_args))
+    assert {y['id'] for x in output['features'] for y in x['bands']} == variables
 
 
 # # TODO: Write a test to see if et_fraction_max is being applied

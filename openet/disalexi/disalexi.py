@@ -365,7 +365,9 @@ class Image(object):
         for v in variables:
             if v.lower() == 'et':
                 output_images.append(self.et.float())
-            elif v.lower() == 'et_reference':
+            elif v.lower() == "et_fraction":
+                output_images.append(self.et_fraction.float())
+            elif v.lower() == "et_reference":
                 output_images.append(self.et_reference.float())
             elif v.lower() == 'lst':
                 output_images.append(self.lst.float())
@@ -449,6 +451,14 @@ class Image(object):
         # et = et.updateMask(combined_et_mask).retile(128)
 
         return et.rename(['et']).set(self.properties)
+
+    @lazy_property
+    def et_fraction(self):
+        """Fraction of reference ET"""
+        return (
+            self.et.divide(self.et_reference)
+            .rename(['et_fraction']).set(self.properties)
+        )
 
     @lazy_property
     def et_reference(self):
